@@ -1,0 +1,570 @@
+{
+  "entities": {
+    "ResourceQuantities": {
+      "title": "ResourceQuantities",
+      "description": "Non-negative integer supply quantities across the four relief categories.",
+      "type": "object",
+      "properties": {
+        "food": {
+          "type": "integer",
+          "description": "Food ration kits."
+        },
+        "water": {
+          "type": "integer",
+          "description": "Potable drinking water in liters."
+        },
+        "medicine": {
+          "type": "integer",
+          "description": "Medical trauma and essential medicine kits."
+        },
+        "rescue": {
+          "type": "integer",
+          "description": "Rescue gear, boat, and shelter packs."
+        }
+      },
+      "required": ["food", "water", "medicine", "rescue"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public operational user identity and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user UID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name shown on dispatch logs and team views."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional HTTPS avatar URL."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "coordinator", "responder"],
+          "description": "Assigned ReliefFlow operational role (bootstrapped as responder)."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the user account is active for operational access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": ["uid", "displayName", "role", "active", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document readable only by the profile owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified Google account email address."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "EmergencyAnalysis": {
+      "title": "EmergencyAnalysis",
+      "description": "Advisory Gemini emergency triage output attached to an emergency location.",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "type": "string",
+          "enum": ["Critical", "High", "Medium", "Low"],
+          "description": "AI-suggested severity classification."
+        },
+        "hazardType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Short hazard label."
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Concise operational situation summary."
+        },
+        "recommendedSupplies": {
+          "type": "object",
+          "$ref": "#/entities/ResourceQuantities",
+          "description": "Advisory 72-hour relief supply quantities."
+        },
+        "urgencyFactors": {
+          "type": "array",
+          "description": "Bounded list of up to 5 urgency drivers."
+        },
+        "recommendedActions": {
+          "type": "array",
+          "description": "Bounded list of up to 4 immediate field actions."
+        },
+        "confidenceNote": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Assumptions or missing field detail note."
+        },
+        "analyzedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp when Gemini generated the analysis."
+        },
+        "modelUsed": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Model identifier used for analysis."
+        }
+      },
+      "required": [
+        "severity",
+        "hazardType",
+        "summary",
+        "recommendedSupplies",
+        "urgencyFactors",
+        "recommendedActions",
+        "confidenceNote",
+        "analyzedAt",
+        "modelUsed"
+      ]
+    },
+    "EmergencyLocation": {
+      "title": "EmergencyLocation",
+      "description": "Affected village or sector tracked for triage and resource allocation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Affected location or settlement name."
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "District or regional sector."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in decimal degrees (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude in decimal degrees (-180 to 180)."
+        },
+        "population": {
+          "type": "integer",
+          "description": "Estimated affected population count."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["Critical", "High", "Medium", "Low"],
+          "description": "Triage severity tier."
+        },
+        "hazardType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Primary hazard type."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2500,
+          "description": "Field situation report."
+        },
+        "requirements": {
+          "type": "object",
+          "$ref": "#/entities/ResourceQuantities",
+          "description": "Remaining unmet 72-hour relief requirements."
+        },
+        "aiAnalysis": {
+          "type": "object",
+          "$ref": "#/entities/EmergencyAnalysis",
+          "description": "Optional advisory Gemini triage output."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "resolved"],
+          "description": "Operational lifecycle status."
+        },
+        "reportedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Original emergency report timestamp."
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who created the emergency report."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who last updated the report."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "region",
+        "lat",
+        "lng",
+        "population",
+        "severity",
+        "hazardType",
+        "description",
+        "requirements",
+        "status",
+        "reportedAt",
+        "createdByUid",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "ReliefFacility": {
+      "title": "ReliefFacility",
+      "description": "Unified relief center, hospital, shelter, or supply depot (replaces in-memory store and static centers).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Facility name."
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Short operational hub code."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["relief_center", "hospital", "shelter", "supply_depot"],
+          "description": "Facility category."
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "District or regional sector."
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Physical address or sector description."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in decimal degrees."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude in decimal degrees."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Operational", "Limited Capacity", "Standby", "Critical Demand"],
+          "description": "Current facility operational status."
+        },
+        "isAllocationHub": {
+          "type": "boolean",
+          "description": "Whether this facility acts as a dispatch origin hub for the deterministic allocator."
+        },
+        "resources": {
+          "type": "object",
+          "$ref": "#/entities/ResourceQuantities",
+          "description": "On-site resource stock snapshot."
+        },
+        "capacityNote": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "Operational capability notes."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of last user who updated this facility."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "code",
+        "category",
+        "region",
+        "address",
+        "lat",
+        "lng",
+        "status",
+        "isAllocationHub",
+        "resources",
+        "capacityNote",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Aggregate stock record for a single relief resource category with optimistic concurrency version.",
+      "type": "object",
+      "properties": {
+        "resourceKey": {
+          "type": "string",
+          "enum": ["food", "water", "medicine", "rescue"],
+          "description": "Resource identifier matching document ID."
+        },
+        "available": {
+          "type": "integer",
+          "description": "Current undispatched stock available (>= 0)."
+        },
+        "distributed": {
+          "type": "integer",
+          "description": "Cumulative stock committed across dispatches (>= 0)."
+        },
+        "minReserve": {
+          "type": "integer",
+          "description": "Warning reserve threshold (>= 0)."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Monotonically increasing counter incremented atomically on every update."
+        },
+        "lastDispatchId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional dispatch batch ID linked to the most recent stock deduction (never required for restocks)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of last user who updated stock."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "resourceKey",
+        "available",
+        "distributed",
+        "minReserve",
+        "version",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "DispatchBatch": {
+      "title": "DispatchBatch",
+      "description": "Immutable append-only ledger entry recording a committed atomic allocation batch.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier."
+        },
+        "batchCode": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Human-readable dispatch batch code."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the dispatch committed."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Coordinator dispatch note."
+        },
+        "locationsServed": {
+          "type": "integer",
+          "description": "Count of affected zones receiving at least one supply unit."
+        },
+        "totals": {
+          "type": "object",
+          "$ref": "#/entities/ResourceQuantities",
+          "description": "Total resources deducted in this dispatch."
+        },
+        "algorithmVersion": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Deterministic algorithm version string."
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the coordinator or admin who committed the dispatch."
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name snapshot at commit time."
+        }
+      },
+      "required": [
+        "id",
+        "batchCode",
+        "timestamp",
+        "note",
+        "locationsServed",
+        "totals",
+        "algorithmVersion",
+        "createdByUid",
+        "createdByName"
+      ]
+    },
+    "DispatchItem": {
+      "title": "DispatchItem",
+      "description": "Per-location allocation breakdown stored inside a dispatch subcollection.",
+      "type": "object",
+      "properties": {
+        "locationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Emergency location document ID."
+        },
+        "locationName": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Location name snapshot at dispatch time."
+        },
+        "allocated": {
+          "type": "object",
+          "$ref": "#/entities/ResourceQuantities",
+          "description": "Exact units allocated to this location."
+        },
+        "priorityRank": {
+          "type": "integer",
+          "description": "Priority rank assigned by the deterministic engine."
+        },
+        "priorityScore": {
+          "type": "number",
+          "description": "Calculated priority score at commit time."
+        }
+      },
+      "required": ["locationId", "locationName", "allocated", "priorityRank", "priorityScore"]
+    },
+    "MetaSeedState": {
+      "title": "MetaSeedState",
+      "description": "Idempotent sentinel document preventing duplicate sample data seeding.",
+      "type": "object",
+      "properties": {
+        "seeded": {
+          "type": "boolean",
+          "description": "True once the initial scenario has been initialized."
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Seed schema version identifier."
+        },
+        "seededByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who triggered seeding."
+        },
+        "seededAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of seed initialization."
+        }
+      },
+      "required": ["seeded", "version", "seededByUid", "seededAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operational user profile and RBAC role document (admin, coordinator, responder)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document storing verified email, accessible only to owner and admins."
+    },
+    "/emergencies/{locationId}": {
+      "schema": { "$ref": "#/entities/EmergencyLocation" },
+      "description": "Active and resolved emergency locations synced across all authenticated coordinators."
+    },
+    "/facilities/{facilityId}": {
+      "schema": { "$ref": "#/entities/ReliefFacility" },
+      "description": "Relief centers, hospitals, shelters, and supply depots shared by maps and the allocator."
+    },
+    "/inventory/{resourceKey}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Aggregate stock levels for food, water, medicine, and rescue with atomic version checks."
+    },
+    "/dispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/DispatchBatch" },
+      "description": "Immutable append-only dispatch batch ledger."
+    },
+    "/dispatches/{dispatchId}/items/{locationId}": {
+      "schema": { "$ref": "#/entities/DispatchItem" },
+      "description": "Per-location quantities dispatched within a specific batch."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "#/entities/MetaSeedState" },
+      "description": "Sentinel metadata documents (e.g., meta/seed_v1) preventing duplicate initialization."
+    }
+  }
+}

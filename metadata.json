@@ -1,0 +1,6 @@
+{
+  "name": "ReliefFlow AI",
+  "description": "Autonomous crisis resource allocation engine combining Gemini emergency analysis with deterministic relief distribution, live mapping, and what-if simulation.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

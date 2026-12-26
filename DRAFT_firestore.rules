@@ -1,0 +1,728 @@
+rules_version = '2';
+
+// DRAFT_firestore.rules — ReliefFlow AI Phase 2 (NOT YET DEPLOYED)
+// Admin bootstrap: Option A — manually promote verified account's users/{uid}.role
+// to 'admin' in the Firebase Console after first Google Sign-In.
+// No personal email addresses are hardcoded anywhere in this ruleset.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Pillar 0: Global Default-Deny Safety Net
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Identity, Schema & Constraint Primitives
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalHttpsUrl(url) {
+      return url is string &&
+        url.size() <= 512 &&
+        (url == '' || url.matches('^https://.+'));
+    }
+
+    function isValidIsoString(ts) {
+      return ts is string && ts.size() >= 10 && ts.size() <= 40;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasActiveUserDoc() {
+      return isVerifiedUser() &&
+        exists(userDocPath(request.auth.uid)) &&
+        get(userDocPath(request.auth.uid)).data.active == true;
+    }
+
+    function getUserRole() {
+      return get(userDocPath(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return hasActiveUserDoc() && getUserRole() == 'admin';
+    }
+
+    function isCoordinator() {
+      return hasActiveUserDoc() && getUserRole() in ['admin', 'coordinator'];
+    }
+
+    function isResponder() {
+      return hasActiveUserDoc() && getUserRole() in ['admin', 'coordinator', 'responder'];
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Mirroring firebase-blueprint.json & server.ts)
+    // =========================================================================
+    function isValidResourceQuantities(q) {
+      return q is map &&
+        q.keys().hasAll(['food', 'water', 'medicine', 'rescue']) &&
+        q.keys().hasOnly(['food', 'water', 'medicine', 'rescue']) &&
+        q.food is int && q.food >= 0 && q.food <= 500000 &&
+        q.water is int && q.water >= 0 && q.water <= 5000000 &&
+        q.medicine is int && q.medicine >= 0 && q.medicine <= 100000 &&
+        q.rescue is int && q.rescue >= 0 && q.rescue <= 20000;
+    }
+
+    function isWithinResourceCap(resourceKey, qty) {
+      return (resourceKey == 'food' && qty <= 500000) ||
+        (resourceKey == 'water' && qty <= 5000000) ||
+        (resourceKey == 'medicine' && qty <= 100000) ||
+        (resourceKey == 'rescue' && qty <= 20000);
+    }
+
+    function isValidEmergencyAnalysis(a) {
+      return a is map &&
+        a.keys().hasAll([
+          'severity',
+          'hazardType',
+          'summary',
+          'recommendedSupplies',
+          'urgencyFactors',
+          'recommendedActions',
+          'confidenceNote',
+          'analyzedAt',
+          'modelUsed'
+        ]) &&
+        a.keys().hasOnly([
+          'severity',
+          'hazardType',
+          'summary',
+          'recommendedSupplies',
+          'urgencyFactors',
+          'recommendedActions',
+          'confidenceNote',
+          'analyzedAt',
+          'modelUsed'
+        ]) &&
+        a.severity in ['Critical', 'High', 'Medium', 'Low'] &&
+        a.hazardType is string && a.hazardType.size() >= 1 && a.hazardType.size() <= 80 &&
+        a.summary is string && a.summary.size() <= 600 &&
+        isValidResourceQuantities(a.recommendedSupplies) &&
+        a.urgencyFactors is list &&
+        a.urgencyFactors.size() <= 5 &&
+        (a.urgencyFactors.size() == 0 || (a.urgencyFactors[0] is string && a.urgencyFactors[0].size() <= 220)) &&
+        a.recommendedActions is list &&
+        a.recommendedActions.size() <= 4 &&
+        (a.recommendedActions.size() == 0 || (a.recommendedActions[0] is string && a.recommendedActions[0].size() <= 240)) &&
+        a.confidenceNote is string && a.confidenceNote.size() <= 280 &&
+        isValidIsoString(a.analyzedAt) &&
+        a.modelUsed is string && a.modelUsed.size() >= 1 && a.modelUsed.size() <= 64;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || isValidOptionalHttpsUrl(data.photoURL)) &&
+        data.role in ['admin', 'coordinator', 'responder'] &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEmergency(data, locationId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'region',
+          'lat',
+          'lng',
+          'population',
+          'severity',
+          'hazardType',
+          'description',
+          'requirements',
+          'status',
+          'reportedAt',
+          'createdByUid',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'name',
+          'region',
+          'lat',
+          'lng',
+          'population',
+          'severity',
+          'hazardType',
+          'description',
+          'requirements',
+          'aiAnalysis',
+          'status',
+          'reportedAt',
+          'createdByUid',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id == locationId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.region is string && data.region.size() >= 1 && data.region.size() <= 80 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.population is int && data.population >= 1 && data.population <= 10000000 &&
+        data.severity in ['Critical', 'High', 'Medium', 'Low'] &&
+        data.hazardType is string && data.hazardType.size() >= 1 && data.hazardType.size() <= 80 &&
+        data.description is string && data.description.size() >= 10 && data.description.size() <= 2500 &&
+        isValidResourceQuantities(data.requirements) &&
+        (!('aiAnalysis' in data) || isValidEmergencyAnalysis(data.aiAnalysis)) &&
+        data.status in ['active', 'resolved'] &&
+        data.reportedAt is timestamp &&
+        isValidId(data.createdByUid) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacility(data, facilityId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'code',
+          'category',
+          'region',
+          'address',
+          'lat',
+          'lng',
+          'status',
+          'isAllocationHub',
+          'resources',
+          'capacityNote',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'name',
+          'code',
+          'category',
+          'region',
+          'address',
+          'lat',
+          'lng',
+          'status',
+          'isAllocationHub',
+          'resources',
+          'capacityNote',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.id is string && data.id == facilityId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 16 &&
+        data.code.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.category in ['relief_center', 'hospital', 'shelter', 'supply_depot'] &&
+        data.region is string && data.region.size() >= 1 && data.region.size() <= 80 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 240 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.status in ['Operational', 'Limited Capacity', 'Standby', 'Critical Demand'] &&
+        data.isAllocationHub is bool &&
+        isValidResourceQuantities(data.resources) &&
+        data.capacityNote is string && data.capacityNote.size() <= 320 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data, resourceKey) {
+      return data.keys().hasAll([
+          'resourceKey',
+          'available',
+          'distributed',
+          'minReserve',
+          'version',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'resourceKey',
+          'available',
+          'distributed',
+          'minReserve',
+          'version',
+          'lastDispatchId',
+          'updatedByUid',
+          'updatedAt'
+        ]) &&
+        data.resourceKey is string &&
+        data.resourceKey == resourceKey &&
+        resourceKey in ['food', 'water', 'medicine', 'rescue'] &&
+        data.available is int && data.available >= 0 && isWithinResourceCap(resourceKey, data.available) &&
+        data.distributed is int && data.distributed >= 0 && data.distributed <= 50000000 &&
+        data.minReserve is int && data.minReserve >= 0 && isWithinResourceCap(resourceKey, data.minReserve) &&
+        data.version is int && data.version >= 1 &&
+        (!('lastDispatchId' in data) || isValidId(data.lastDispatchId)) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDispatchBatch(data, dispatchId) {
+      return data.keys().hasAll([
+          'id',
+          'batchCode',
+          'timestamp',
+          'note',
+          'locationsServed',
+          'totals',
+          'algorithmVersion',
+          'createdByUid',
+          'createdByName'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'batchCode',
+          'timestamp',
+          'note',
+          'locationsServed',
+          'totals',
+          'algorithmVersion',
+          'createdByUid',
+          'createdByName'
+        ]) &&
+        data.id is string && data.id == dispatchId && isValidId(data.id) &&
+        data.batchCode is string && data.batchCode.size() >= 1 && data.batchCode.size() <= 40 &&
+        data.batchCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.timestamp is timestamp &&
+        data.note is string && data.note.size() <= 400 &&
+        data.locationsServed is int && data.locationsServed >= 1 && data.locationsServed <= 500 &&
+        isValidResourceQuantities(data.totals) &&
+        (data.totals.food + data.totals.water + data.totals.medicine + data.totals.rescue) > 0 &&
+        data.algorithmVersion is string && data.algorithmVersion.size() >= 1 && data.algorithmVersion.size() <= 32 &&
+        isValidId(data.createdByUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120;
+    }
+
+    function isValidDispatchItem(data, locationId) {
+      return data.keys().hasAll([
+          'locationId',
+          'locationName',
+          'allocated',
+          'priorityRank',
+          'priorityScore'
+        ]) &&
+        data.keys().hasOnly([
+          'locationId',
+          'locationName',
+          'allocated',
+          'priorityRank',
+          'priorityScore'
+        ]) &&
+        data.locationId is string && data.locationId == locationId && isValidId(data.locationId) &&
+        data.locationName is string && data.locationName.size() >= 1 && data.locationName.size() <= 140 &&
+        isValidResourceQuantities(data.allocated) &&
+        (data.allocated.food + data.allocated.water + data.allocated.medicine + data.allocated.rescue) > 0 &&
+        data.priorityRank is int && data.priorityRank >= 1 && data.priorityRank <= 500 &&
+        data.priorityScore is number && data.priorityScore >= 0 && data.priorityScore <= 500;
+    }
+
+    function isValidMetaSeed(data) {
+      return data.keys().hasAll(['seeded', 'version', 'seededByUid', 'seededAt']) &&
+        data.keys().hasOnly(['seeded', 'version', 'seededByUid', 'seededAt']) &&
+        data.seeded is bool && data.seeded == true &&
+        data.version is string && data.version.size() >= 1 && data.version.size() <= 16 &&
+        isValidId(data.seededByUid) &&
+        data.seededAt is timestamp;
+    }
+
+    // Direction 1 (dispatch -> inventory): every non-zero resource deducted in a dispatch
+    // must match an atomic inventory update pointing back to this dispatchId.
+    function inventoryMatchesDispatch(resourceKey, dispatchId, dispTotals) {
+      let invPath = /databases/$(database)/documents/inventory/$(resourceKey);
+      let invBefore = get(invPath).data;
+      let invAfter = getAfter(invPath).data;
+      return dispTotals[resourceKey] == 0 || (
+        'lastDispatchId' in invAfter &&
+        invAfter.lastDispatchId == dispatchId &&
+        invAfter.version == invBefore.version + 1 &&
+        invAfter.available == invBefore.available - dispTotals[resourceKey] &&
+        invAfter.distributed == invBefore.distributed + dispTotals[resourceKey] &&
+        invAfter.available >= 0 &&
+        invAfter.updatedByUid == request.auth.uid &&
+        invAfter.updatedAt == request.time
+      );
+    }
+
+    // Direction 2 (inventory -> dispatch): every dispatch deduction on inventory
+    // must point to a brand-new dispatches/{lastDispatchId} created in the same transaction
+    // with matching creator UID, server timestamp, and exact deducted quantity.
+    // Note: Firestore evaluates getAfter() against post-transaction state without re-invoking rules (acyclic).
+    function dispatchMatchesInventoryDeduction(resourceKey, before, after) {
+      let dispId = after.lastDispatchId;
+      let dispPath = /databases/$(database)/documents/dispatches/$(dispId);
+      let deducted = before.available - after.available;
+      return 'lastDispatchId' in after &&
+        isValidId(dispId) &&
+        (!('lastDispatchId' in before) || dispId != before.lastDispatchId) &&
+        !exists(dispPath) &&
+        existsAfter(dispPath) &&
+        getAfter(dispPath).data.id == dispId &&
+        getAfter(dispPath).data.createdByUid == request.auth.uid &&
+        getAfter(dispPath).data.timestamp == request.time &&
+        getAfter(dispPath).data.totals[resourceKey] == deducted;
+    }
+
+    // =========================================================================
+    // 1. User Profiles & RBAC Roles (/users/{userId})
+    // =========================================================================
+    match /users/{userId} {
+      // Owner can read own profile (avoids chicken-and-egg before profile creation);
+      // Admins can read any profile and list the directory.
+      allow get: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      // Self-registration strictly locked to lowest-privilege 'responder'.
+      // Initial Admin is promoted manually in Firebase Console (Option A).
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        request.auth.uid == userId &&
+        incoming().role == 'responder' &&
+        incoming().active == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Action-based update:
+      // - Profile owner may edit displayName/photoURL only (never role or active).
+      // - Admin may change role/active/profile while preserving uid and createdAt.
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            request.auth.uid == userId &&
+            existing().active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'role', 'active', 'updatedAt']) &&
+            // Prevent the sole admin from accidentally locking themselves out
+            (request.auth.uid != userId || (incoming().role == 'admin' && incoming().active == true))
+          )
+        );
+
+      allow delete: if false;
+
+      // Isolated PII subcollection (email stored separately per Pillar 6)
+      match /private/{docId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          (request.auth.uid == userId || isAdmin());
+        allow list: if isAdmin();
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().email == request.auth.token.email &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().email == request.auth.token.email &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 2. Emergency Locations (/emergencies/{locationId})
+    // =========================================================================
+    match /emergencies/{locationId} {
+      allow get: if isValidId(locationId) && isResponder();
+      allow list: if isResponder();
+
+      // Any active verified user (Responder+) may report a new active emergency.
+      allow create: if isVerifiedUser() &&
+        isValidId(locationId) &&
+        isValidEmergency(incoming(), locationId) &&
+        incoming().status == 'active' &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().reportedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isResponder();
+
+      // Action-based update with terminal state locking:
+      // - Responders may attach advisory aiAnalysis only to their own active report.
+      // - Coordinators may edit active emergencies (including decrementing requirements in a dispatch tx).
+      // - Only Admins may modify or reopen a resolved emergency.
+      allow update: if isVerifiedUser() &&
+        isValidId(locationId) &&
+        isValidEmergency(incoming(), locationId) &&
+        incoming().id == existing().id &&
+        incoming().reportedAt == existing().reportedAt &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isResponder() &&
+            existing().status == 'active' &&
+            existing().createdByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiAnalysis', 'updatedByUid', 'updatedAt'])
+          ) ||
+          (
+            isCoordinator() &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'region',
+              'lat',
+              'lng',
+              'population',
+              'severity',
+              'hazardType',
+              'description',
+              'requirements',
+              'aiAnalysis',
+              'status',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'region',
+              'lat',
+              'lng',
+              'population',
+              'severity',
+              'hazardType',
+              'description',
+              'requirements',
+              'aiAnalysis',
+              'status',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(locationId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 3. Unified Relief Facilities & Allocation Hubs (/facilities/{facilityId})
+    // =========================================================================
+    match /facilities/{facilityId} {
+      allow get: if isValidId(facilityId) && isResponder();
+      allow list: if isResponder();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(facilityId) &&
+        isValidFacility(incoming(), facilityId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isCoordinator();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(facilityId) &&
+        isValidFacility(incoming(), facilityId) &&
+        incoming().id == existing().id &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isResponder() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedByUid', 'updatedAt'])
+          ) ||
+          (
+            isCoordinator() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'code',
+              'category',
+              'region',
+              'address',
+              'lat',
+              'lng',
+              'status',
+              'isAllocationHub',
+              'resources',
+              'capacityNote',
+              'updatedByUid',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(facilityId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 4. Resource Inventory (/inventory/{resourceKey})
+    // =========================================================================
+    match /inventory/{resourceKey} {
+      allow get: if isValidId(resourceKey) && isResponder();
+      allow list: if isResponder();
+
+      // Only Admin can initialize the 4 fixed inventory documents (without a dispatch link).
+      allow create: if isVerifiedUser() &&
+        isValidId(resourceKey) &&
+        isValidInventoryItem(incoming(), resourceKey) &&
+        !('lastDispatchId' in incoming()) &&
+        incoming().version == 1 &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      // Atomic optimistic concurrency (version + 1) and two-way dispatch binding:
+      // - Restock (Coordinator+): available may only increase/stay same; distributed & lastDispatchId untouched; zero dispatch reads.
+      // - Dispatch deduction (Coordinator+): requires a brand-new dispatches/{lastDispatchId} created in the same transaction
+      //   with matching creator UID, server timestamp, exact deduction, and exact distributed increment.
+      // - Admin override: may adjust minReserve or reset available/distributed for scenario reset.
+      allow update: if isVerifiedUser() &&
+        isValidId(resourceKey) &&
+        isValidInventoryItem(incoming(), resourceKey) &&
+        incoming().resourceKey == existing().resourceKey &&
+        incoming().version == existing().version + 1 &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isCoordinator() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['available', 'version', 'updatedByUid', 'updatedAt']) &&
+            incoming().available >= existing().available &&
+            incoming().distributed == existing().distributed
+          ) ||
+          (
+            isCoordinator() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['available', 'distributed', 'lastDispatchId', 'version', 'updatedByUid', 'updatedAt']) &&
+            incoming().available < existing().available &&
+            incoming().distributed == existing().distributed + (existing().available - incoming().available) &&
+            dispatchMatchesInventoryDeduction(resourceKey, existing(), incoming())
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['available', 'distributed', 'minReserve', 'version', 'updatedByUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 5. Immutable Dispatch Ledger (/dispatches/{dispatchId})
+    // =========================================================================
+    match /dispatches/{dispatchId} {
+      allow get: if isValidId(dispatchId) && isResponder();
+      allow list: if isResponder();
+
+      // Append-only ledger: requires Coordinator/Admin AND atomic inventory verification.
+      allow create: if isVerifiedUser() &&
+        isValidId(dispatchId) &&
+        isValidDispatchBatch(incoming(), dispatchId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().timestamp == request.time &&
+        isCoordinator() &&
+        inventoryMatchesDispatch('food', dispatchId, incoming().totals) &&
+        inventoryMatchesDispatch('water', dispatchId, incoming().totals) &&
+        inventoryMatchesDispatch('medicine', dispatchId, incoming().totals) &&
+        inventoryMatchesDispatch('rescue', dispatchId, incoming().totals);
+
+      // Strictly append-only: committed dispatches cannot be modified or deleted.
+      allow update, delete: if false;
+
+      // Per-location dispatch breakdown subcollection (Master Gate + Atomicity)
+      match /items/{locationId} {
+        allow get: if isValidId(dispatchId) && isValidId(locationId) && isResponder();
+        allow list: if isValidId(dispatchId) && isResponder();
+
+        allow create: if isVerifiedUser() &&
+          isValidId(dispatchId) &&
+          isValidId(locationId) &&
+          isValidDispatchItem(incoming(), locationId) &&
+          isCoordinator() &&
+          !exists(/databases/$(database)/documents/dispatches/$(dispatchId)) &&
+          existsAfter(/databases/$(database)/documents/dispatches/$(dispatchId)) &&
+          getAfter(/databases/$(database)/documents/dispatches/$(dispatchId)).data.createdByUid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/dispatches/$(dispatchId)).data.timestamp == request.time &&
+          exists(/databases/$(database)/documents/emergencies/$(locationId));
+
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 6. Seed Sentinel Metadata (/meta/{docId})
+    // =========================================================================
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && docId == 'seed_v1' && isResponder();
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(docId) &&
+        docId == 'seed_v1' &&
+        isValidMetaSeed(incoming()) &&
+        incoming().seededByUid == request.auth.uid &&
+        incoming().seededAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(docId) &&
+        docId == 'seed_v1' &&
+        isValidMetaSeed(incoming()) &&
+        incoming().seededByUid == request.auth.uid &&
+        incoming().seededAt == request.time &&
+        isAdmin();
+
+      allow delete: if false;
+    }
+  }
+}
